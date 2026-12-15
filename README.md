@@ -1,6 +1,48 @@
-# Transformer Inference Engine
+# Transformer Inference Engine: KV Cache and INT8 Weights in C
 
-A language-model inference engine in C with a key-value cache and 8-bit
-weights, checked against PyTorch.
+**A language-model inference engine written from scratch in C, in the spirit of llama.cpp at small scale. It runs a GPT-style transformer one token at a time with a key-value cache, optionally with 8-bit weights, and is checked against PyTorch at every position. The model is a small character-level transformer trained here on Python source code.**
 
-Work in progress.
+![Cost of the next token with and without the cache](results/figures/fig1_kv_cache.png)
+
+| Question | Measured answer |
+|---|---|
+| Does the engine compute the same thing as PyTorch? | 2,048 positions compared: largest logit difference 3.8×10⁻⁵, same most likely token every time. |
+| What does the KV cache buy? | 240 tokens in 0.038 s instead of 5.8 s: 154× on a 256-token context. |
+| How does that compare with PyTorch? | 30× faster than PyTorch re-running the model for each token; 6× *slower* than PyTorch at scoring a whole context in one batched pass. |
+| What do 8-bit weights cost? | Perplexity 3.119 → 3.125. |
+| And buy? | Weights 3.3× smaller and generation 1.7× faster. |
+| How low can the bits go? | 6 bits costs 2%; 4 bits costs 41%; 3 bits destroys the model. |
+
+It runs on CPU, one thread. The model has 838,400 parameters; nothing here says how the engine would behave on a model a thousand times larger.
+
+---
+
+## Contents
+
+1. [Summary of findings](#1-summary-of-findings)
+2. [How it works](#2-how-it-works)
+3. [Setup](#3-setup)
+4. [Results](#4-results)
+5. [What did not work](#5-what-did-not-work)
+6. [Limitations](#6-limitations)
+7. [Reproducing](#7-reproducing)
+8. [Repository layout](#8-repository-layout)
+9. [Testing](#9-testing)
+10. [References](#10-references)
+
+---
+
+## 1. Summary of findings
+
+| # | Finding | Section |
+|---|---|---|
+| 1 | **With the cache, the next token costs almost the same anywhere in the context**: 0.149 ms at the start, 0.178 ms at the end. Without it, 2.2 ms rising to 39.5 ms. | §4.2 |
+| 2 | **The cache changes nothing about the output.** Cached and recomputed generation produced the same 240 tokens. | §4.1 |
+| 3 | **A token-at-a-time engine is the wrong tool for scoring existing text.** One batched PyTorch pass over 256 tokens takes 7.4 ms; 256 cached steps in C take 45 ms. | §4.2 |
+| 4 | **8-bit weights were faster, not just smaller**: about 9,900 tokens per second against 5,800. The arithmetic is still floating point; what changed is that 1.0 MB of weights fits in this machine's 2 MB L2 cache and 3.4 MB does not. I did not confirm the cause with hardware counters. | §4.3 |
+| 5 | **8 bits is nearly free, 4 bits is not.** Loss per character: 1.138 in float, 1.139 at 8 bits, 1.158 at 6, 1.478 at 4, 3.98 at 3. | §4.3 |
+| 6 | **One scale per output beats one per matrix only when bits are scarce**: no difference at 8 bits, perplexity 4.39 against 7.07 at 4. | §4.3 |
+| 7 | **Nearly identical probabilities do not mean identical text.** The 8-bit model's greedy continuation matches the float model's for 30 tokens and then diverges for good. | §4.3 |
+| 8 | **The MLP takes 56% of the time, attention 43%, the output layer 1%**, at this context length. | §4.4 |
+
+---
