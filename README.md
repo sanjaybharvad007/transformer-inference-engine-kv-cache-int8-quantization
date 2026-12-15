@@ -164,3 +164,13 @@ Generating 240 tokens:
 "Attention" here includes the query-key-value and projection matrices as well as the scores. The output layer is cheap because the vocabulary is 96 characters; with a real vocabulary of tens of thousands it would not be.
 
 ---
+
+## 5. What did not work
+
+- **The first training run barely learned.** 1,200 steps ended at 2.36 nats per character, close to what letter frequencies alone give. I had sized the run from a timing that turned out five times too pessimistic. At 6,000 steps the loss reached 1.31.
+- **Greedy decoding from the first prompt I tried produced only spaces.** After `def main():` and a newline, the most likely character is a space, and after enough spaces, another space. The cache benchmark still uses that prompt (timing does not depend on which characters come out), but the samples shown use other prompts and sampling.
+- **I expected 8-bit weights to be smaller and somewhat slower**, since each weight is converted to float on the way in. They are 1.7× faster (§4.3).
+- **I expected the engine to beat PyTorch at everything on a model this small.** It loses by 6× at scoring a full context (§4.2).
+- **I expected the 8-bit model to write the same text.** It does for 30 tokens.
+
+---
