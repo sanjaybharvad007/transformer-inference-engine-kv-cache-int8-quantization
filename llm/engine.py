@@ -60,3 +60,67 @@ def linear_matrices(config, w):
     """Every matrix the engine multiplies by, in engine order."""
     out = [w[f"{i}.{name}_w"] for i in range(config["layers"]) for name in LINEARS]
     return out + [np.ascontiguousarray(w["tok"].T)]
+
+
+class Engine:
+    """The model in C. bits=None keeps 32-bit float weights; an integer
+    stores every linear layer's weights as that many bits in an int8."""
+
+    def __init__(self, config, weights, bits=None, per_output=True):
+        self.config, self.bits = config, bits
+        self._params = pack(config, weights)
+        c = config
+        self._h = _lib.engine_new(_ptr(self._params), c["vocab"], c["ctx"], c["dim"], c["heads"], c["layers"])
+        mats = linear_matrices(config, weights)
+        self.float_bytes = int(self._params.nbytes - 4 * (c["dim"] * c["vocab"] + c["vocab"]))  # tied head counted once
+        self.bytes = self.float_bytes
+        if bits is not None:
+            qs, ss = zip(*(quantize_matrix(m, bits, per_output) for m in mats))
+            self._q = np.concatenate([q.ravel() for q in qs])
+            self._s = np.concatenate(ss)
+            _lib.engine_quantize(self._h, _ptr(self._q), _ptr(self._s))
+            block = sum(m.size for m in mats[:-1])
+            self.bytes = int(self.float_bytes - 4 * block + block + self._s.nbytes + mats[-1].size)
+        self._logits = np.empty(c["vocab"], np.float32)
+
+    def __del__(self):
+        if getattr(self, "_h", None):
+            _lib.engine_free(self._h)
+            self._h = None
+
+    def reset(self):
+        _lib.engine_reset(self._h)
+
+    def step(self, token):
+        """Feed one token; return the logits for the next one."""
+        if _lib.engine_step(self._h, int(token), _ptr(self._logits)) != 0:
+            raise ValueError("context is full")
+        return self._logits.copy()
+
+    def logits(self, tokens):
+        """Logits at every position of a sequence: [len, vocab]."""
+        self.reset()
+        return np.stack([self.step(t) for t in tokens])
+
+    def generate(self, prompt, n_new, cache=True):
+        """Greedy continuation. Returns (new tokens, seconds per token)."""
+        prompt = np.ascontiguousarray(prompt, np.int32)
+        n_new = min(n_new, self.config["ctx"] - len(prompt))
+        out, secs = np.empty(n_new, np.int32), np.empty(n_new, np.float64)
+        _lib.engine_generate(self._h, _ptr(prompt), len(prompt), n_new, int(cache), _ptr(out), _ptr(secs))
+        return out, secs
+
+    def nll(self, tokens):
+        """Mean negative log-likelihood per character, in nats."""
+        tokens = np.ascontiguousarray(tokens, np.int32)
+        count = ctypes.c_int(0)
+        total = _lib.engine_nll(self._h, _ptr(tokens), len(tokens), ctypes.byref(count))
+        return total / count.value
+
+    def profile(self, prompt, n_new):
+        """Seconds spent in attention, MLP and output layer while generating."""
+        out = np.zeros(3, np.float64)
+        _lib.engine_profile(self._h, 1, None)
+        self.generate(prompt, n_new)
+        _lib.engine_profile(self._h, 0, _ptr(out))
+        return {"attention": out[0], "mlp": out[1], "head": out[2]}
