@@ -62,3 +62,27 @@ It runs on CPU, one thread. The model has 838,400 parameters; nothing here says 
 More detail: [`docs/DESIGN.md`](docs/DESIGN.md).
 
 ---
+
+## 3. Setup
+
+- **Model**: 4 layers, 4 heads, width 128, context 256, pre-norm, learned positions, output layer tied to the embedding. 838,400 parameters.
+- **Data**: the source code of the Python standard library already installed on the machine (the first 3,000,000 characters of its top-level `.py` files in sorted order), split into characters; 96 distinct characters. The last 10% is held out. The text is read at run time and is not in this repository.
+- **Training**: 6,000 steps of AdamW at batch 16, 21 minutes on two CPU cores. Held-out loss fell from 2.52 nats per character at step 500 to 1.31–1.35 at the end.
+- **Evaluation text**: the first 30,000 held-out characters, where the float model scores 1.138 nats per character (perplexity 3.12).
+- **Machine**: 2 cores of an Intel Xeon at 2.3 GHz with AVX-512, gcc 13.3 with `-O3 -march=native`. All inference timings use one thread and are medians of repeated runs.
+
+![Training](results/figures/fig3_training.png)
+
+What the model writes, sampled at temperature 0.8:
+
+```
+import of the refered the number instance to raise the default.
+    Check to default is used.
+
+     NotImplemented
+    they mailbox.
+```
+
+It has learned indentation, docstring-like English and Python keywords. It has not learned to write Python. That is what 838,400 parameters and 21 minutes buy, and it is enough to exercise the engine.
+
+---
