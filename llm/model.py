@@ -49,3 +49,18 @@ class GPT(nn.Module):
                       f"{i}.proj_w": b.proj.weight.T, f"{i}.proj_b": b.proj.bias, f"{i}.ln2_g": b.ln2.weight, f"{i}.ln2_b": b.ln2.bias,
                       f"{i}.fc_w": b.fc.weight.T, f"{i}.fc_b": b.fc.bias, f"{i}.out_w": b.out.weight.T, f"{i}.out_b": b.out.bias})
         return {k: np.ascontiguousarray(v.detach().numpy(), np.float32) for k, v in w.items()}
+
+
+def from_weights(config, weights):
+    """Rebuild the PyTorch model from exported weights."""
+    m = GPT(**config)
+    with torch.no_grad():
+        t = lambda a: torch.from_numpy(np.array(a))
+        m.tok.weight.copy_(t(weights["tok"])); m.pos.weight.copy_(t(weights["pos"]))
+        m.ln.weight.copy_(t(weights["ln_g"])); m.ln.bias.copy_(t(weights["ln_b"]))
+        for i, b in enumerate(m.blocks):
+            for name, layer in (("ln1", b.ln1), ("ln2", b.ln2)):
+                layer.weight.copy_(t(weights[f"{i}.{name}_g"])); layer.bias.copy_(t(weights[f"{i}.{name}_b"]))
+            for name, layer in (("qkv", b.qkv), ("proj", b.proj), ("fc", b.fc), ("out", b.out)):
+                layer.weight.copy_(t(weights[f"{i}.{name}_w"]).T); layer.bias.copy_(t(weights[f"{i}.{name}_b"]))
+    return m.eval()
