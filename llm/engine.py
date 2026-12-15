@@ -124,3 +124,18 @@ class Engine:
         self.generate(prompt, n_new)
         _lib.engine_profile(self._h, 0, _ptr(out))
         return {"attention": out[0], "mlp": out[1], "head": out[2]}
+
+
+def sample(engine, vocab, prompt, n_new, temperature=0.8, top_k=20, seed=0):
+    """Temperature and top-k sampling, driven from Python."""
+    rng = np.random.default_rng(seed)
+    engine.reset()
+    ids = list(vocab.encode(prompt))
+    for t in ids[:-1]:
+        engine.step(t)
+    for _ in range(n_new):
+        logits = engine.step(ids[-1]).astype(np.float64) / temperature
+        keep = np.argsort(logits)[-top_k:]
+        p = np.exp(logits[keep] - logits[keep].max())
+        ids.append(int(keep[rng.choice(len(keep), p=p / p.sum())]))
+    return vocab.decode(ids)
