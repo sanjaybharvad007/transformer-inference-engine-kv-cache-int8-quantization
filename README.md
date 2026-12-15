@@ -188,3 +188,71 @@ Generating 240 tokens:
 - **Not built on macOS or ARM.**
 
 ---
+
+## 7. Reproducing
+
+Requirements: gcc, Python 3.10+, `pip install -r requirements.txt`.
+
+```bash
+make kernel                                   # build kernel/libengine.so
+make test                                     # 10 tests on a small random model, about 1 second
+python3 scripts/generate.py --prompt "class " --tokens 200
+python3 scripts/generate.py --prompt "class " --tokens 200 --bits 8 --greedy
+python3 scripts/run_experiments.py            # about 75 seconds, uses results/model.npz
+python3 scripts/report.py
+python3 scripts/train.py                      # optional: retrain, about 21 minutes on two cores
+```
+
+The trained weights are in `results/model.npz` (3.4 MB). Correctness and loss numbers should reproduce exactly from them on a machine with the same character set; timings will not.
+
+---
+
+## 8. Repository layout
+
+```
+kernel/
+  engine.c           the engine: step, KV cache, int8 linear layers, generation, loss
+llm/
+  data.py            training text from the installed standard library; vocabulary
+  model.py           the same network in PyTorch; weight export
+  engine.py          Python bindings, weight packing, quantization, sampling
+scripts/
+  train.py           train and save the model
+  run_experiments.py six experiments -> results/results.json
+  report.py          figures and tables
+  generate.py        generate text from the command line
+tests/               10 tests
+results/             trained weights, measurements, tables, figures
+docs/
+  DESIGN.md          the cache, the layouts, the quantization scheme
+  EXPERIMENT_LOG.md  what was tried, in order
+```
+
+---
+
+## 9. Testing
+
+Tests use a small random model, so they do not depend on training.
+
+- **Logits match PyTorch** at every position (to 10⁻⁴), with layer norms and biases moved off their trivial initial values.
+- **Weights survive export and re-import.**
+- **Cache and recompute** generate the same tokens, in float and in 8-bit.
+- **Generation is greedy** and stops at the context limit; stepping past the limit raises an error.
+- **The engine's loss equals PyTorch's cross-entropy** over several context windows.
+- **Quantization**: error at most half a step; the 8-bit engine is close to float and smaller; 3 bits is clearly worse.
+- **Sampling** is reproducible for a fixed seed.
+
+---
+
+## 10. References
+
+- Vaswani et al. *Attention Is All You Need.* NeurIPS 2017.
+- Radford et al. *Language Models are Unsupervised Multitask Learners.* 2019. (The GPT-2 architecture this model follows.)
+- Karpathy. *nanoGPT.* github.com/karpathy/nanoGPT.
+- Gerganov et al. *llama.cpp.* github.com/ggerganov/llama.cpp.
+- Jacob et al. *Quantization and Training of Neural Networks for Efficient Integer-Arithmetic-Only Inference.* CVPR 2018.
+- Pope et al. *Efficiently Scaling Transformer Inference.* MLSys 2023.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
