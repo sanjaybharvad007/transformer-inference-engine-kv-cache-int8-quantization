@@ -86,3 +86,41 @@ import of the refered the number instance to raise the default.
 It has learned indentation, docstring-like English and Python keywords. It has not learned to write Python. That is what 838,400 parameters and 21 minutes buy, and it is enough to exercise the engine.
 
 ---
+
+## 4. Results
+
+Full tables and more samples: [`results/tables.md`](results/tables.md).
+
+### 4.1 Correctness
+
+| Check | Result |
+|---|---:|
+| Positions compared with PyTorch (8 windows of held-out text) | 2,048 |
+| Largest difference in any logit | 3.8×10⁻⁵ |
+| Same most likely next token | 2,048 of 2,048 |
+| Tokens generated with the cache and by recomputing | 240 |
+| Of those, different | 0 |
+
+### 4.2 The KV cache
+
+Generating 240 tokens after a 16-token prompt, greedy, one thread:
+
+| Method | Seconds | Relative |
+|---|---:|---:|
+| C engine with KV cache | 0.038 | 1× |
+| PyTorch, re-running the model on the whole sequence per token | 1.135 | 30× |
+| C engine, recomputing the sequence per token | 5.82 | 154× |
+
+Milliseconds for the next token:
+
+| | Near the start of the context | At the end |
+|---|---:|---:|
+| With cache | 0.149 | 0.178 |
+| Recompute | 2.18 | 39.5 |
+
+The cached cost grows by 20% across the context because attention reads more stored positions; everything else per token is constant. Recomputing grows in proportion to the length, so generating n tokens costs on the order of n² steps instead of n.
+
+Two rows of the first table deserve a second look.
+
+- **PyTorch without a cache beats this engine without a cache by 5×.** PyTorch processes all positions of the sequence in one batched pass through optimized matrix routines; the engine steps through them one at a time.
+- **The same shows up when scoring a full context once**: PyTorch 7.4 ms, the engine 45 ms. A token-at-a-time engine wins at generation because of the cache, not because its arithmetic is faster.
