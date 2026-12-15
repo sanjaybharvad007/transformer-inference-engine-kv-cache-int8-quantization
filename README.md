@@ -174,3 +174,17 @@ Generating 240 tokens:
 - **I expected the 8-bit model to write the same text.** It does for 30 tokens.
 
 ---
+
+## 6. Limitations
+
+- **A very small model.** 838,400 parameters, 96-character vocabulary, 256-token context. Timings, the float-versus-8-bit comparison and the profile would all look different at realistic sizes; in particular the cache explanation for the 8-bit speedup depends on this model's weights being just above this machine's L2 size.
+- **CPU only, one thread.** No GPU, no batching of several sequences, no threading.
+- **No batched prefill.** The prompt is fed one token at a time, which is why scoring existing text is slow.
+- **Weight-only quantization with float activations**, and no bit-packing below 8 bits. No comparison with other schemes.
+- **No comparison with llama.cpp or any other engine**; the only baseline is PyTorch, and PyTorch here has no cache.
+- **The model is weak**, and trained on one kind of text. Quantization tolerance of a well-trained large model may differ.
+- **One training run, one seed.** Timing ranges are in the tables file; accuracy numbers have no error bars.
+- **The trained weights depend on the Python version** whose standard library was read (3.13 here). The experiments check that the character set matches and stop if it does not.
+- **Not built on macOS or ARM.**
+
+---
