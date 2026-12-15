@@ -206,3 +206,59 @@ int engine_step(Engine *e, int token, float *logits) {
     }
     return 0;
 }
+
+static int argmax(const float *v, int n) {
+    int best = 0;
+    for (int i = 1; i < n; i++) if (v[i] > v[best]) best = i;
+    return best;
+}
+
+// Greedy generation. cache = 1: feed the prompt once, then one step per new
+// token. cache = 0: for every new token, clear the cache and run the whole
+// sequence again. Both produce the same tokens. If `seconds` is not NULL it
+// receives the time spent on each new token.
+void engine_generate(Engine *e, const int *prompt, int n_prompt, int n_new, int cache, int *out, double *seconds) {
+    float *logits = (float *)malloc(sizeof(float) * e->vocab);
+    int *seq = (int *)malloc(sizeof(int) * (n_prompt + n_new));
+    memcpy(seq, prompt, sizeof(int) * n_prompt);
+    int n = n_prompt;
+    engine_reset(e);
+    if (cache) for (int i = 0; i < n_prompt; i++) engine_step(e, seq[i], i == n_prompt - 1 ? logits : NULL);
+    for (int g = 0; g < n_new && n < e->ctx; g++) {
+        double t0 = now();
+        if (!cache) {
+            engine_reset(e);
+            for (int i = 0; i < n; i++) engine_step(e, seq[i], i == n - 1 ? logits : NULL);
+        } else if (g > 0) {
+            engine_step(e, seq[n - 1], logits);
+        }
+        int tok = argmax(logits, e->vocab);
+        seq[n++] = tok;
+        out[g] = tok;
+        if (seconds) seconds[g] = now() - t0;
+    }
+    free(logits); free(seq);
+}
+
+// Sum of -log p(next token) over a sequence, in windows of the context
+// length. Returns the total in nats; *count receives the number of
+// predictions.
+double engine_nll(Engine *e, const int *tokens, int n, int *count) {
+    float *logits = (float *)malloc(sizeof(float) * e->vocab);
+    double total = 0;
+    int c = 0;
+    for (int start = 0; start + 1 < n; start += e->ctx) {
+        engine_reset(e);
+        for (int i = start; i < start + e->ctx && i + 1 < n; i++) {
+            engine_step(e, tokens[i], logits);
+            float top = logits[argmax(logits, e->vocab)];
+            double z = 0;
+            for (int k = 0; k < e->vocab; k++) z += exp((double)(logits[k] - top));
+            total += log(z) - (double)(logits[tokens[i + 1]] - top);
+            c++;
+        }
+    }
+    free(logits);
+    if (count) *count = c;
+    return total;
+}
