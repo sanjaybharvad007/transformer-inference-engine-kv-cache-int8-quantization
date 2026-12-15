@@ -124,3 +124,43 @@ Two rows of the first table deserve a second look.
 
 - **PyTorch without a cache beats this engine without a cache by 5×.** PyTorch processes all positions of the sequence in one batched pass through optimized matrix routines; the engine steps through them one at a time.
 - **The same shows up when scoring a full context once**: PyTorch 7.4 ms, the engine 45 ms. A token-at-a-time engine wins at generation because of the cache, not because its arithmetic is faster.
+
+### 4.3 Quantized weights
+
+![Quantization](results/figures/fig2_quantization.png)
+
+| Bits per weight | Scale | Loss (nats/char) | Perplexity | Change |
+|---:|---|---:|---:|---:|
+| 32 (float) | | 1.1376 | 3.119 | |
+| 8 | per output | 1.1394 | 3.125 | +0.2% |
+| 7 | per output | 1.1406 | 3.129 | +0.3% |
+| 6 | per output | 1.1581 | 3.184 | +2.1% |
+| 5 | per output | 1.2176 | 3.379 | +8.3% |
+| 4 | per output | 1.4784 | 4.386 | +41% |
+| 3 | per output | 3.9777 | 53.4 | ×17 |
+| 8 | per matrix | 1.1410 | 3.130 | +0.4% |
+| 6 | per matrix | 1.1800 | 3.254 | +4.3% |
+| 4 | per matrix | 1.9560 | 7.071 | +127% |
+
+| | Float | 8-bit |
+|---|---:|---:|
+| Bytes of weights | 3,353,600 | 1,025,408 |
+| Tokens per second | 5,826 (5,124–6,407) | 9,917 (9,683–10,012) |
+
+- **Size falls 3.3×, not 4×,** because embeddings, biases, layer-norm parameters and the scales stay in float.
+- **Speed rises 1.7×.** The inner loop converts each int8 to float and does the same multiply-add as before, so the arithmetic is if anything more work. The model's float weights are 3.4 MB, larger than the 2 MB L2 cache per core; the 8-bit weights are 1.0 MB. That would explain it, and the profile agrees that both attention and MLP time halve (§4.4), but I did not measure cache misses.
+- **Rows below 8 bits restrict the integer range but still store a byte,** so they show accuracy only. Their size is the 8-bit size.
+- **Greedy text diverges.** From the same prompt the float and 8-bit models agree for 30 tokens and then differ: one close call goes the other way and everything after depends on it. Per-character loss barely moves; exact reproduction of output is a different and stricter requirement.
+
+### 4.4 Where the time goes
+
+Generating 240 tokens:
+
+| Weights | Attention | MLP | Output layer |
+|---|---:|---:|---:|
+| float | 20.8 ms (43%) | 27.5 ms (56%) | 0.7 ms (1%) |
+| 8-bit | 10.2 ms (40%) | 15.2 ms (59%) | 0.2 ms (1%) |
+
+"Attention" here includes the query-key-value and projection matrices as well as the scores. The output layer is cheap because the vocabulary is 96 characters; with a real vocabulary of tens of thousands it would not be.
+
+---
