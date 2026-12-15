@@ -127,3 +127,82 @@ Engine *engine_new(const float *params, int vocab, int ctx, int dim, int heads, 
     e->tmp = (float *)malloc(sizeof(float) * dim);
     return e;
 }
+
+// Replace the float weights of every linear layer by 8-bit ones.
+// q: all integer weights in the order qkv, proj, fc, out per layer, then head.
+// scale: the matching per-output scales in the same order.
+void engine_quantize(Engine *e, const int8_t *q, const float *scale) {
+    for (int i = 0; i <= e->layers; i++) {
+        Linear *ls[4];
+        int n = 1;
+        if (i < e->layers) { ls[0] = &e->layer[i].qkv; ls[1] = &e->layer[i].proj; ls[2] = &e->layer[i].fc; ls[3] = &e->layer[i].out; n = 4; }
+        else ls[0] = &e->head;
+        for (int j = 0; j < n; j++) {
+            ls[j]->w = NULL; ls[j]->q = q; ls[j]->scale = scale;
+            q += (size_t)ls[j]->in * ls[j]->out;
+            scale += ls[j]->out;
+        }
+    }
+}
+
+void engine_free(Engine *e) {
+    for (int i = 0; i < e->layers; i++) { free(e->layer[i].k); free(e->layer[i].v); }
+    free(e->layer); free(e->x); free(e->h); free(e->qkv); free(e->att); free(e->mlp); free(e->tmp); free(e);
+}
+
+void engine_reset(Engine *e) { e->len = 0; }
+int engine_len(const Engine *e) { return e->len; }
+void engine_profile(Engine *e, int on, double *out) {
+    if (out) { out[0] = e->t_attn; out[1] = e->t_mlp; out[2] = e->t_head; }
+    e->profile = on; e->t_attn = e->t_mlp = e->t_head = 0;
+}
+
+// Feed one token at the next position. Writes vocab logits unless NULL.
+// Returns 0, or -1 if the context is full.
+int engine_step(Engine *e, int token, float *logits) {
+    int d = e->dim, t = e->len, hd = d / e->heads;
+    if (t >= e->ctx) return -1;
+    float inv_sqrt = 1.0f / sqrtf((float)hd);
+    for (int i = 0; i < d; i++) e->x[i] = e->tok[(size_t)token * d + i] + e->pos[(size_t)t * d + i];
+    for (int li = 0; li < e->layers; li++) {
+        Layer *l = &e->layer[li];
+        double t0 = e->profile ? now() : 0;
+        layer_norm(e->x, l->ln1_g, l->ln1_b, d, e->h);
+        linear(&l->qkv, e->h, e->qkv);
+        memcpy(l->k + (size_t)t * d, e->qkv + d, sizeof(float) * d);
+        memcpy(l->v + (size_t)t * d, e->qkv + 2 * d, sizeof(float) * d);
+        for (int h = 0; h < e->heads; h++) {
+            const float *q = e->qkv + h * hd;
+            float top = -INFINITY, sum = 0.0f;
+            for (int j = 0; j <= t; j++) {
+                e->att[j] = dot(q, l->k + (size_t)j * d + h * hd, hd) * inv_sqrt;
+                if (e->att[j] > top) top = e->att[j];
+            }
+            for (int j = 0; j <= t; j++) { e->att[j] = expf(e->att[j] - top); sum += e->att[j]; }
+            float *o = e->h + h * hd;
+            for (int c = 0; c < hd; c++) o[c] = 0.0f;
+            for (int j = 0; j <= t; j++) {
+                float a = e->att[j] / sum;
+                const float *v = l->v + (size_t)j * d + h * hd;
+                for (int c = 0; c < hd; c++) o[c] += a * v[c];
+            }
+        }
+        linear(&l->proj, e->h, e->tmp);
+        for (int i = 0; i < d; i++) e->x[i] += e->tmp[i];
+        double t1 = e->profile ? now() : 0;
+        layer_norm(e->x, l->ln2_g, l->ln2_b, d, e->h);
+        linear(&l->fc, e->h, e->mlp);
+        for (int i = 0; i < 4 * d; i++) e->mlp[i] = 0.5f * e->mlp[i] * (1.0f + erff(e->mlp[i] * 0.70710678f));
+        linear(&l->out, e->mlp, e->tmp);
+        for (int i = 0; i < d; i++) e->x[i] += e->tmp[i];
+        if (e->profile) { double t2 = now(); e->t_attn += t1 - t0; e->t_mlp += t2 - t1; }
+    }
+    e->len = t + 1;
+    if (logits) {
+        double t0 = e->profile ? now() : 0;
+        layer_norm(e->x, e->ln_g, e->ln_b, d, e->h);
+        linear(&e->head, e->h, logits);
+        if (e->profile) e->t_head += now() - t0;
+    }
+    return 0;
+}
