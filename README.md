@@ -46,3 +46,19 @@ It runs on CPU, one thread. The model has 838,400 parameters; nothing here says 
 | 8 | **The MLP takes 56% of the time, attention 43%, the output layer 1%**, at this context length. | §4.4 |
 
 ---
+
+## 2. How it works
+
+**One entry point.** `engine_step(token)` adds a token at the next position and returns the logits for the one after. Generation, loss evaluation and the no-cache baseline are all loops over it.
+
+**The KV cache.** In a causal transformer a position attends only to itself and earlier positions, so the key and value vectors a layer computes for position 5 never change as the sequence grows. The engine stores them per layer. A new token computes its own query, key and value, appends the last two, and attends over the stored arrays. Without the cache, every new token recomputes every earlier position.
+
+**Linear layers stored as `[in][out]`.** The natural loop, one dot product per output, is a single running sum that C may not vectorize without permission to reorder floating-point addition. Transposed, the loop is "for each input value, add value × row to all outputs": every output keeps its own sum in the original order, and the inner loop vectorizes.
+
+**8-bit weights.** Each matrix becomes int8 with one float scale per output: `w[i][o] ≈ q[i][o] × scale[o]`. The engine computes `sum x[i] × float(q[i][o])` and applies the scale once. Activations stay float. This is weight-only quantization, the kind used to run language models on CPUs.
+
+**Reference.** The same network in PyTorch (`llm/model.py`). Tests export random weights from it and require the engine's logits to agree at every position.
+
+More detail: [`docs/DESIGN.md`](docs/DESIGN.md).
+
+---
